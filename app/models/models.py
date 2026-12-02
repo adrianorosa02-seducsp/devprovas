@@ -691,3 +691,139 @@ class EscopoSequencia(Base):
 
 
 
+
+
+# ==============================================================================
+# MÓDULO DE INVENTÁRIO, AUDITORIA DIÁRIA E TERMOS ONLINE
+# ==============================================================================
+
+class Equipamento(Base):
+    __tablename__ = "equipamentos"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    escola_id = Column(UUID(as_uuid=True), ForeignKey("escolas.id", ondelete="CASCADE"), nullable=False, index=True)
+    sn = Column(String(120), nullable=False, index=True)
+    numero = Column(String(50), nullable=True)
+    tipo = Column(String(120), nullable=False, default="Equipamento")
+    nota_fiscal = Column(String(100), nullable=True)
+    curso = Column(String(150), nullable=True)
+    local = Column(String(150), nullable=False, default="")
+    local_padrao = Column(String(150), nullable=False, default="")
+    alunos_responsaveis = Column(JSONB, nullable=False, default=lambda: {"manha": None, "tarde": None, "noite": None})
+    user_auditor = Column(String(150), nullable=True)
+    auditar_diario = Column(Boolean, nullable=False, default=True)
+    status = Column(String(30), nullable=False, default="disponivel", index=True)
+    created_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    escola = relationship("Escola")
+    solicitacao_itens = relationship("SolicitacaoItem", back_populates="equipamento", cascade="all, delete-orphan")
+    auditoria_itens = relationship("AuditoriaItem", back_populates="equipamento", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        UniqueConstraint("escola_id", "sn", name="uq_equipamentos_escola_sn"),
+    )
+
+
+class SolicitacaoTermo(Base):
+    __tablename__ = "solicitacoes_termo"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    escola_id = Column(UUID(as_uuid=True), ForeignKey("escolas.id", ondelete="CASCADE"), nullable=False, index=True)
+    protocolo = Column(String(50), unique=True, nullable=False, index=True)
+    token_assinatura = Column(String(120), unique=True, nullable=False, index=True)
+    finalidade = Column(String(60), nullable=False)
+    descricao_uso = Column(Text, nullable=True)
+    local_destino = Column(String(150), nullable=False)
+    responsavel_nome = Column(String(200), nullable=False)
+    responsavel_email = Column(String(255), nullable=False)
+    data_retirada = Column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
+    data_prevista_devolucao = Column(DateTime(timezone=True), nullable=True)
+    status_termo = Column(String(40), nullable=False, default="aguardando_assinatura", index=True)
+    assinatura_email = Column(String(255), nullable=True)
+    assinatura_nome = Column(String(200), nullable=True)
+    assinatura_google_sub = Column(String(120), nullable=True)
+    assinatura_data = Column(DateTime(timezone=True), nullable=True)
+    assinatura_ip = Column(String(64), nullable=True)
+    termo_hash_sha256 = Column(String(128), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    escola = relationship("Escola")
+    itens = relationship("SolicitacaoItem", back_populates="solicitacao", cascade="all, delete-orphan")
+
+
+class SolicitacaoItem(Base):
+    __tablename__ = "solicitacao_itens"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    solicitacao_id = Column(UUID(as_uuid=True), ForeignKey("solicitacoes_termo.id", ondelete="CASCADE"), nullable=False, index=True)
+    equipamento_id = Column(UUID(as_uuid=True), ForeignKey("equipamentos.id", ondelete="CASCADE"), nullable=False, index=True)
+    devolvido = Column(Boolean, nullable=False, default=False)
+    data_devolucao = Column(DateTime(timezone=True), nullable=True)
+    observacao_devolucao = Column(Text, nullable=True)
+
+    solicitacao = relationship("SolicitacaoTermo", back_populates="itens")
+    equipamento = relationship("Equipamento", back_populates="solicitacao_itens")
+
+
+class Auditoria(Base):
+    __tablename__ = "auditorias"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    escola_id = Column(UUID(as_uuid=True), ForeignKey("escolas.id", ondelete="CASCADE"), nullable=False, index=True)
+    data_auditoria = Column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
+    auditor_nome = Column(String(200), nullable=False, default="Auditor")
+    auditor_email = Column(String(255), nullable=True)
+    filtro_local = Column(String(150), nullable=False, default="Todos")
+    filtro_tipo = Column(String(150), nullable=False, default="Todos")
+    status = Column(String(40), nullable=False, default="em_andamento", index=True)
+    finalizada_em = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+
+    escola = relationship("Escola")
+    itens = relationship("AuditoriaItem", back_populates="auditoria", cascade="all, delete-orphan")
+    ocorrencias = relationship("TermoOcorrencia", back_populates="auditoria")
+
+
+class AuditoriaItem(Base):
+    __tablename__ = "auditoria_itens"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    auditoria_id = Column(UUID(as_uuid=True), ForeignKey("auditorias.id", ondelete="CASCADE"), nullable=False, index=True)
+    equipamento_id = Column(UUID(as_uuid=True), ForeignKey("equipamentos.id", ondelete="CASCADE"), nullable=False, index=True)
+    status_conferencia = Column(String(30), nullable=False, default="pendente", index=True)
+    conferido_em = Column(DateTime(timezone=True), nullable=True)
+    solicitacao_id = Column(UUID(as_uuid=True), ForeignKey("solicitacoes_termo.id", ondelete="SET NULL"), nullable=True)
+
+    auditoria = relationship("Auditoria", back_populates="itens")
+    equipamento = relationship("Equipamento", back_populates="auditoria_itens")
+    solicitacao = relationship("SolicitacaoTermo")
+
+
+class TermoOcorrencia(Base):
+    __tablename__ = "termos_ocorrencia"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    escola_id = Column(UUID(as_uuid=True), ForeignKey("escolas.id", ondelete="CASCADE"), nullable=False, index=True)
+    auditoria_id = Column(UUID(as_uuid=True), ForeignKey("auditorias.id", ondelete="SET NULL"), nullable=True, index=True)
+    protocolo = Column(String(50), unique=True, nullable=False, index=True)
+    tipo_ocorrencia = Column(String(50), nullable=False, default="ausencia_auditoria")
+    data_ocorrencia = Column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
+    auditor_nome = Column(String(200), nullable=False, default="Auditor")
+    local_auditado = Column(String(150), nullable=False, default="Todos")
+    tipo_auditado = Column(String(150), nullable=False, default="Todos")
+    equipamentos_ausentes = Column(JSONB, nullable=False, default=list)
+    observacao = Column(Text, nullable=True)
+    status = Column(String(30), nullable=False, default="aberto", index=True)
+    numero_bo = Column(String(100), nullable=True, default="")
+    numero_patrimonio = Column(String(100), nullable=True, default="")
+    resolucao_tipo = Column(String(80), nullable=True, default="")
+    resolucao_observacao = Column(Text, nullable=True, default="")
+    resolvido_por = Column(String(200), nullable=True, default="")
+    resolvido_em = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    escola = relationship("Escola")
+    auditoria = relationship("Auditoria", back_populates="ocorrencias")

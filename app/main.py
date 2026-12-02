@@ -25,6 +25,7 @@ from app.routers import (
     usuarios_router,
     mapa_gdrive_router,
     painel_router,
+    inventario_router,
 )
 from app.admin import create_admin
 
@@ -99,6 +100,7 @@ app.include_router(acervo_router)
 app.include_router(aprendizagem_router)
 app.include_router(mapa_gdrive_router)
 app.include_router(painel_router)
+app.include_router(inventario_router)
 
 
 @app.get("/")
