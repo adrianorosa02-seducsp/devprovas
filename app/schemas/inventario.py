@@ -101,6 +101,7 @@ class TermoOcorrenciaUpdate(BaseModel):
 class TermoOcorrenciaRead(BaseModel):
     id: UUID
     escola_id: UUID
+    escola_nome: Optional[str] = ""
     auditoria_id: Optional[UUID] = None
     protocolo: str
     tipo_ocorrencia: str
@@ -148,6 +149,7 @@ class SolicitacaoItemRead(BaseModel):
 class SolicitacaoTermoRead(BaseModel):
     id: UUID
     escola_id: UUID
+    escola_nome: Optional[str] = ""
     protocolo: str
     token_assinatura: str
     finalidade: str
@@ -163,6 +165,8 @@ class SolicitacaoTermoRead(BaseModel):
     assinatura_google_sub: Optional[str] = None
     assinatura_data: Optional[datetime] = None
     termo_hash_sha256: Optional[str] = None
+    email_agendado: Optional[bool] = None
+    email_mensagem: Optional[str] = None
     itens: List[SolicitacaoItemRead]
 
     class Config:

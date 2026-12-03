@@ -7,11 +7,16 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.database import get_db
+from app.services.email_service import (
+    enviar_email_termo_assinatura,
+    montar_link_termo,
+    smtp_esta_configurado,
+)
 from app.models.models import (
     Auditoria,
     AuditoriaItem,
@@ -94,6 +99,7 @@ def _serialize_termo(termo: SolicitacaoTermo) -> SolicitacaoTermoRead:
     return SolicitacaoTermoRead(
         id=termo.id,
         escola_id=termo.escola_id,
+        escola_nome=termo.escola.nome if getattr(termo, 'escola', None) else "",
         protocolo=termo.protocolo,
         token_assinatura=termo.token_assinatura,
         finalidade=termo.finalidade,
@@ -576,17 +582,24 @@ def finalizar_auditoria(
 # OCORRÊNCIAS
 # =============================================================================
 
+def _serialize_ocorrencia(oco: TermoOcorrencia) -> TermoOcorrenciaRead:
+    data = TermoOcorrenciaRead.from_orm(oco)
+    data.escola_nome = oco.escola.nome if getattr(oco, "escola", None) else ""
+    return data
+
+
 @router.get("/ocorrencias", response_model=List[TermoOcorrenciaRead])
 def listar_ocorrencias(
     escola_id: UUID = Query(...),
     db: Session = Depends(get_db),
-) -> List[TermoOcorrencia]:
+) -> List[TermoOcorrenciaRead]:
     stmt = (
         select(TermoOcorrencia)
+        .options(selectinload(TermoOcorrencia.escola))
         .where(TermoOcorrencia.escola_id == escola_id)
         .order_by(TermoOcorrencia.data_ocorrencia.desc())
     )
-    return db.scalars(stmt).all()
+    return [_serialize_ocorrencia(o) for o in db.scalars(stmt).all()]
 
 
 @router.put("/ocorrencias/{ocorrencia_id}", response_model=TermoOcorrenciaRead)
@@ -619,16 +632,33 @@ def listar_termos(
 ) -> List[SolicitacaoTermoRead]:
     termos = db.scalars(
         select(SolicitacaoTermo)
-        .options(selectinload(SolicitacaoTermo.itens).selectinload(SolicitacaoItem.equipamento))
+        .options(selectinload(SolicitacaoTermo.escola), selectinload(SolicitacaoTermo.itens).selectinload(SolicitacaoItem.equipamento))
         .where(SolicitacaoTermo.escola_id == escola_id)
         .order_by(SolicitacaoTermo.created_at.desc())
     ).all()
     return [_serialize_termo(t) for t in termos]
 
 
+def _dados_email_termo(termo_read: SolicitacaoTermoRead) -> Dict[str, Any]:
+    fmt = lambda dt: dt.strftime("%d/%m/%Y %H:%M") if dt else "Não informada"
+    return {
+        "destinatario": termo_read.responsavel_email,
+        "responsavel_nome": termo_read.responsavel_nome,
+        "escola_nome": termo_read.escola_nome or "Unidade Escolar",
+        "protocolo": termo_read.protocolo,
+        "finalidade": termo_read.finalidade,
+        "local_destino": termo_read.local_destino,
+        "data_retirada": fmt(termo_read.data_retirada),
+        "data_prevista_devolucao": fmt(termo_read.data_prevista_devolucao),
+        "itens": [i.dict() for i in termo_read.itens],
+        "link_assinatura": montar_link_termo(termo_read.token_assinatura),
+    }
+
+
 @router.post("/termos", response_model=SolicitacaoTermoRead, status_code=status.HTTP_201_CREATED)
 def criar_termo(
     payload: SolicitacaoTermoCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ) -> SolicitacaoTermoRead:
     equipamentos = db.scalars(
@@ -662,17 +692,46 @@ def criar_termo(
     db.commit()
     termo_carregado = db.scalar(
         select(SolicitacaoTermo)
-        .options(selectinload(SolicitacaoTermo.itens).selectinload(SolicitacaoItem.equipamento))
+        .options(selectinload(SolicitacaoTermo.escola), selectinload(SolicitacaoTermo.itens).selectinload(SolicitacaoItem.equipamento))
         .where(SolicitacaoTermo.id == termo.id)
     )
-    return _serialize_termo(termo_carregado)
+    resultado = _serialize_termo(termo_carregado)
+    if smtp_esta_configurado():
+        background_tasks.add_task(enviar_email_termo_assinatura, **_dados_email_termo(resultado))
+        resultado.email_agendado = True
+        resultado.email_mensagem = f"E-mail de assinatura enviado para {resultado.responsavel_email}."
+    else:
+        resultado.email_agendado = False
+        resultado.email_mensagem = "SMTP não configurado no servidor (use o QR Code ou Copiar Link)."
+    return resultado
+
+
+@router.post("/termos/{termo_id}/reenviar-email")
+def reenviar_email_termo(termo_id: UUID, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    termo = db.scalar(
+        select(SolicitacaoTermo)
+        .options(selectinload(SolicitacaoTermo.escola), selectinload(SolicitacaoTermo.itens).selectinload(SolicitacaoItem.equipamento))
+        .where(SolicitacaoTermo.id == termo_id)
+    )
+    if not termo:
+        raise HTTPException(status_code=404, detail="Termo não encontrado.")
+    if termo.status_termo != "aguardando_assinatura":
+        raise HTTPException(status_code=400, detail="Este termo não está mais aguardando assinatura.")
+
+    termo_read = _serialize_termo(termo)
+    enviado, mensagem = enviar_email_termo_assinatura(**_dados_email_termo(termo_read))
+    return {
+        "enviado": enviado,
+        "mensagem": mensagem,
+        "destinatario": termo_read.responsavel_email,
+    }
 
 
 @router.get("/termos/publico/{token}", response_model=SolicitacaoTermoRead)
 def obter_termo_publico(token: str, db: Session = Depends(get_db)) -> SolicitacaoTermoRead:
     termo = db.scalar(
         select(SolicitacaoTermo)
-        .options(selectinload(SolicitacaoTermo.itens).selectinload(SolicitacaoItem.equipamento))
+        .options(selectinload(SolicitacaoTermo.escola), selectinload(SolicitacaoTermo.itens).selectinload(SolicitacaoItem.equipamento))
         .where(SolicitacaoTermo.token_assinatura == token)
     )
     if not termo:
@@ -689,7 +748,7 @@ def assinar_termo_google(
 ) -> SolicitacaoTermoRead:
     termo = db.scalar(
         select(SolicitacaoTermo)
-        .options(selectinload(SolicitacaoTermo.itens).selectinload(SolicitacaoItem.equipamento))
+        .options(selectinload(SolicitacaoTermo.escola), selectinload(SolicitacaoTermo.itens).selectinload(SolicitacaoItem.equipamento))
         .where(SolicitacaoTermo.token_assinatura == token)
     )
     if not termo:
@@ -703,7 +762,7 @@ def assinar_termo_google(
 
     if payload.id_token:
         claims = _decode_jwt_payload(payload.id_token)
-        google_client_id = os.getenv("GOOGLE_CLIENT_ID")
+        google_client_id = os.getenv("GOOGLE_CLIENT_ID", "444414247762-pma1jb9maunblvd2haqlqvre9qh62bmq.apps.googleusercontent.com")
         if google_client_id and claims.get("aud") != google_client_id:
             raise HTTPException(status_code=403, detail="Token Google não pertence ao Client ID autorizado.")
         email = (claims.get("email") or email).strip().lower()
@@ -760,7 +819,7 @@ def devolver_itens_termo(
 ) -> SolicitacaoTermoRead:
     termo = db.scalar(
         select(SolicitacaoTermo)
-        .options(selectinload(SolicitacaoTermo.itens).selectinload(SolicitacaoItem.equipamento))
+        .options(selectinload(SolicitacaoTermo.escola), selectinload(SolicitacaoTermo.itens).selectinload(SolicitacaoItem.equipamento))
         .where(SolicitacaoTermo.id == termo_id)
     )
     if not termo:
